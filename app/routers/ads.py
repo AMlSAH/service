@@ -1,26 +1,16 @@
-from fastapi import FastAPI, HTTPException, Query
-from pydantic import BaseModel, Field
-from typing import List, Optional
+from fastapi import APIRouter, HTTPException, Query
+from typing import Optional
 from datetime import datetime
 import uuid
 
-app = FastAPI(title="Advertisement Service")
+from app.models import (
+    Advertisement,
+    AdvertisementCreate,
+    AdvertisementUpdate,
+    PaginatedResponse,
+)
 
-
-class AdvertisementBase(BaseModel):
-    title: str = Field(..., min_length=1, max_length=100)
-    description: str = Field(..., min_length=1, max_length=1000)
-    price: float = Field(..., gt=0)
-    author: str = Field(..., min_length=1, max_length=50)
-
-
-class AdvertisementCreate(AdvertisementBase):
-    pass
-
-
-class Advertisement(AdvertisementBase):
-    id: str
-    created_at: datetime
+router = APIRouter(prefix="/advertisement", tags=["advertisements"])
 
 
 db: dict[str, Advertisement] = {}
@@ -30,32 +20,32 @@ def generate_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
-@app.post("/advertisement", response_model=Advertisement, status_code=201)
+@router.post("/", response_model=Advertisement, status_code=201)
 def create_ad(ad: AdvertisementCreate):
     ad_id = generate_id()
     now = datetime.utcnow()
     new_ad = Advertisement(
         id=ad_id,
         created_at=now,
-        **ad.dict()
+        **ad.model_dump()
     )
     db[ad_id] = new_ad
     return new_ad
 
 
-@app.patch("/advertisement/{advertisement_id}", response_model=Advertisement)
-def update_ad(advertisement_id: str, ad: AdvertisementCreate):
-    if advertisement_id not in db:
+@router.patch("/{advertisement_id}", response_model=Advertisement)
+def update_ad(advertisement_id: str, ad: AdvertisementUpdate):
+    stored = db.get(advertisement_id)
+    if stored is None:
         raise HTTPException(status_code=404, detail="Advertisement not found")
-    stored = db[advertisement_id]
-    stored.title = ad.title
-    stored.description = ad.description
-    stored.price = ad.price
-    stored.author = ad.author
+
+    update_data = ad.model_dump(exclude_unset=True)
+    for field, value in update_data.items():
+        setattr(stored, field, value)
     return stored
 
 
-@app.delete("/advertisement/{advertisement_id}", status_code=204)
+@router.delete("/{advertisement_id}", status_code=204)
 def delete_ad(advertisement_id: str):
     if advertisement_id not in db:
         raise HTTPException(status_code=404, detail="Advertisement not found")
@@ -63,22 +53,25 @@ def delete_ad(advertisement_id: str):
     return None
 
 
-@app.get("/advertisement/{advertisement_id}", response_model=Advertisement)
+@router.get("/{advertisement_id}", response_model=Advertisement)
 def get_ad(advertisement_id: str):
     if advertisement_id not in db:
         raise HTTPException(status_code=404, detail="Advertisement not found")
     return db[advertisement_id]
 
 
-@app.get("/advertisement", response_model=List[Advertisement])
+@router.get("/", response_model=PaginatedResponse)
 def search_ads(
     title: Optional[str] = Query(None),
     description: Optional[str] = Query(None),
     price_min: Optional[float] = Query(None, ge=0),
     price_max: Optional[float] = Query(None, ge=0),
-    author: Optional[str] = Query(None)
+    author: Optional[str] = Query(None),
+    limit: int = Query(10, ge=1, le=100),
+    offset: int = Query(0, ge=0)
 ):
     results = list(db.values())
+
     if title:
         results = [a for a in results if title.lower() in a.title.lower()]
     if description:
@@ -89,4 +82,13 @@ def search_ads(
         results = [a for a in results if a.price <= price_max]
     if author:
         results = [a for a in results if author.lower() in a.author.lower()]
-    return results
+
+    total = len(results)
+    paginated_items = results[offset : offset + limit]
+
+    return PaginatedResponse(
+        items=paginated_items,
+        total=total,
+        limit=limit,
+        offset=offset
+    )
